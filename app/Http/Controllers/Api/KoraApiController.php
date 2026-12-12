@@ -4,14 +4,18 @@ namespace App\Http\Controllers\Api;
 
 use App\Http\Controllers\Controller;
 use App\Http\Requests\StoreCreatorRequest;
+use App\Http\Requests\StoreProductRequest;
 use App\Http\Requests\StoreSendSampleRequest;
 use App\Models\Creator;
+use App\Models\Product;
 use App\Models\SendSample;
 use Carbon\Carbon;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
 use Illuminate\Support\Arr;
+use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Log;
 use Illuminate\Support\Facades\Validator;
 
 /**
@@ -157,6 +161,42 @@ class KoraApiController extends Controller
         $baris = SendSample::create($data);
 
         return response()->json(['id' => $baris->id, 'created' => true], 201);
+    }
+
+    /**
+     * Tambah produk (SKU varian) yang belum ada di menu Produk, atas perintah tim lewat KORA.
+     * Aturannya sama dengan form Produk. SKU yang sudah terdaftar dikembalikan apa adanya: harga / SKU utama
+     * isian tim tidak pernah ditimpa, jadi mengirim ulang tidak membuat baris ganda.
+     */
+    public function produk(Request $request): JsonResponse
+    {
+        $input = $request->all();
+        foreach (['sku_utama', 'sku'] as $k) {
+            if (isset($input[$k]) && is_string($input[$k])) {
+                $input[$k] = trim($input[$k]);
+            }
+        }
+        $aturan = (new StoreProductRequest())->rules();
+        $aturan['sku'] = array_values(array_filter($aturan['sku'], fn ($r) => ! (is_string($r) && str_starts_with($r, 'unique:'))));
+
+        $v = Validator::make($input, $aturan);
+        if ($v->fails()) {
+            return response()->json(['message' => 'Data produk tidak valid.', 'errors' => $v->errors()], 422);
+        }
+        $data = $v->validated();
+
+        $ada = Product::where('sku', $data['sku'])->first();
+        if ($ada) {
+            return response()->json(['id' => $ada->id, 'created' => false, 'sku_utama' => $ada->sku_utama,
+                                     'harga' => (float) $ada->harga]);
+        }
+
+        $produk = Product::create(Arr::only($data, ['sku_utama', 'sku', 'harga']));
+        Cache::forget('dropdown_skus'); // sama dengan ProductController: dropdown SKU Kirim Sampel ikut segar
+        Log::info('KORA menambah produk', ['id' => $produk->id, 'sku' => $produk->sku, 'sku_utama' => $produk->sku_utama,
+                                            'harga' => $produk->harga]);
+
+        return response()->json(['id' => $produk->id, 'created' => true], 201);
     }
 
     /** Lengkapi baris buatan KORA yang datanya menyusul (ID pesanan, tanggal terima, video, chat). Baris tim tidak boleh disentuh. */
