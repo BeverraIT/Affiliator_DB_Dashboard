@@ -224,3 +224,35 @@ test('KORA mengisi nomor WA kreator yang masih kosong, tidak menimpa isian tim',
     koraApi('PATCH', "/kora-api/kreator/{$kid}/wa", ['nomerwa' => 'hubungi aku'])->assertStatus(422);
     koraApi('PATCH', "/kora-api/kreator/{$kid}/wa", [])->assertStatus(422);
 });
+
+test('KORA menambah produk baru dengan SKU dirapikan', function () {
+    koraApi('POST', '/kora-api/produk', ['sku_utama' => ' C223-ANT164 ', 'sku' => ' C223-ANT164-1 ', 'harga' => 12900])
+        ->assertStatus(201)->assertJson(['created' => true]);
+
+    expect(DB::table('products')->where('sku', 'C223-ANT164-1')->first())
+        ->sku_utama->toBe('C223-ANT164')->harga->toEqual(12900);
+});
+
+test('SKU yang sudah ada dikembalikan apa adanya, harga isian tim tidak ditimpa', function () {
+    $res = koraApi('POST', '/kora-api/produk', ['sku_utama' => 'LAIN', 'sku' => 'T01-BSDD-1', 'harga' => 1]);
+
+    $res->assertOk()->assertJson(['id' => 3920, 'created' => false, 'sku_utama' => 'BM-T01-BSDD', 'harga' => 66500]);
+    expect(DB::table('products')->where('sku', 'T01-BSDD-1')->count())->toBe(1);
+    expect(DB::table('products')->find(3920)->harga)->toEqual(66500);
+});
+
+test('produk tanpa harga atau harga negatif ditolak 422', function () {
+    koraApi('POST', '/kora-api/produk', ['sku_utama' => 'HTL', 'sku' => 'HTL5'])
+        ->assertStatus(422)->assertJsonValidationErrors(['harga']);
+    koraApi('POST', '/kora-api/produk', ['sku_utama' => 'HTL', 'sku' => 'HTL5', 'harga' => -5])
+        ->assertStatus(422)->assertJsonValidationErrors(['harga']);
+    koraApi('POST', '/kora-api/produk', ['sku_utama' => 'HTL', 'sku' => '  ', 'harga' => 5])
+        ->assertStatus(422)->assertJsonValidationErrors(['sku']);
+    expect(DB::table('products')->where('sku_utama', 'HTL')->count())->toBe(0);
+});
+
+test('tambah produk tanpa token ditolak', function () {
+    test()->withHeaders(['Accept' => 'application/json'])
+        ->postJson('/kora-api/produk', ['sku_utama' => 'HTL', 'sku' => 'HTL5', 'harga' => 5])->assertStatus(401);
+    expect(DB::table('products')->where('sku', 'HTL5')->exists())->toBeFalse();
+});
